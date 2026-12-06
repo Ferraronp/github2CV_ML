@@ -135,9 +135,13 @@ class MLJobResult(ContractModel):
     resume: ResumeDocument | None = None
     problems: list[PipelineProblem] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
-    # Optional, bounded correction metadata; never raw LLM/source responses.
+    # Bounded worker diagnostics, persisted with the result for inspection.
     correction_events: list[dict[str, Any]] = Field(default_factory=list)
     error: str | None = None
+
+    def to_broker_body(self) -> bytes:
+        """Serialize the fields accepted by the backend's strict CoreResultV2."""
+        return self.model_dump_json(exclude={"correction_events"}).encode("utf-8")
 
     @model_validator(mode="after")
     def valid_result(self) -> "MLJobResult":

@@ -222,7 +222,7 @@ class JobProcessor:
                     # The normal result may exceed the broker limit. A compact
                     # failed event preserves the job identity, but it may also
                     # exceed an unusually small limit (many repositories).
-                    if len(result.model_dump_json().encode("utf-8")) > self.max_event_bytes:
+                    if len(result.to_broker_body()) > self.max_event_bytes:
                         result = MLJobResult(
                             type="github.report.failed",
                             message_id=response_id(request),
@@ -241,7 +241,7 @@ class JobProcessor:
                             ],
                             error="Result exceeded RabbitMQ message limit; cached analyses retained",
                         )
-                    if len(result.model_dump_json().encode("utf-8")) > self.max_event_bytes:
+                    if len(result.to_broker_body()) > self.max_event_bytes:
                         logger.warning(
                             "ml_fallback_exceeds_limit",
                             extra={"job_id": str(request.job_id)},

@@ -143,6 +143,9 @@ ML публикует JSON-события в `resumehub.ml.progress` по мер
 
 AMQP `content_type` равен `application/json`. В теле передаются
 вложенные JSON-объекты `resume`, `profile` и `repositories[].analysis`.
+Подробности повторных попыток модели (`correction_events`) сохраняются
+в SQLite и локальных артефактах. JSON для строгого `CoreResultV2`
+передаёт итоговые предупреждения в `warnings`.
 
 - `schema_version: 2`, `type: github.report.completed | github.report.failed`;
 - `job_id`, `request_message_id`, `message_id` (детерминированный UUID

@@ -196,7 +196,7 @@ class RabbitMLWorker:
             result = await asyncio.to_thread(
                 self.processor.process, request, on_progress=report_progress
             )
-            body = result.model_dump_json().encode()
+            body = result.to_broker_body()
             if len(body) > self.settings.message_limit:
                 # Even the compact MLJobResult can exceed a tiny limit when
                 # the request has many repositories. This is permanent, not

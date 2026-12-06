@@ -100,7 +100,7 @@ def test_worker_publishes_live_progress_and_structured_json_result(tmp_path):
     processor = JobProcessor(
         db_path=tmp_path / "worker.sqlite",
         github_client=FakeGitHub(failing={"down"}),
-        model=FakeThreeStageModel(),
+        model=FakeThreeStageModel(broken_cv=True),
         model_id="fake",
     )
     processor.process(_worker_request("cached"))
@@ -152,7 +152,9 @@ def test_worker_publishes_live_progress_and_structured_json_result(tmp_path):
     assert isinstance(body["resume"]["sections"], list)
     assert isinstance(body["repositories"][0]["analysis"], dict)
     assert "report_text" not in body
+    assert "correction_events" not in body
     assert MLJobResult.model_validate(body).status == PipelineStatus.PARTIAL
+    assert processor.process(request).correction_events
 
     # A saved result is published again without replaying obsolete progress.
     replay = Incoming(payload)
@@ -283,7 +285,7 @@ def test_oversized_result_is_terminal_dlq_not_infinite_requeue(tmp_path):
         ) for i in range(20)
     ]
     oversized = _failure(request).model_copy(update={"repositories": repositories})
-    assert len(oversized.model_dump_json().encode()) > 1024
+    assert len(oversized.to_broker_body()) > 1024
     service = SimpleNamespace(
         db_path=tmp_path / "unused.sqlite3",
         process=lambda _, *, on_progress: oversized,  # Persisted ready result on every replay.
