@@ -56,7 +56,7 @@ class FakeWriter:
         self.output = output if output is not None else {
             "headline": {"text": "API и обработка данных", "claim_ids": ["s2", "p1"]},
             "summary": {
-                "text": "В рассмотренных проектах используются Python, "
+                "text": "В моих проектах используются Python, "
                         "FastAPI и PostgreSQL. Реализованы API и фоновые задачи.",
                 "claim_ids": ["s1", "s2", "s3", "p1", "p2"],
             },
@@ -108,7 +108,7 @@ def test_writer_preserves_profile_project_paragraph_and_never_writes_extra_proje
     input_profile = profile()
     model = FakeWriter({
         "headline": None,
-        "summary": {"text": "Реализованы API и фоновые задачи.", "claim_ids": ["p1", "p2"]},
+        "summary": {"text": "В моих проектах есть API и фоновые задачи.", "claim_ids": ["p1", "p2"]},
     })
     resume = write_resume(input_profile, model=model)
     assert resume.headline is None
@@ -121,13 +121,13 @@ def test_writer_preserves_profile_project_paragraph_and_never_writes_extra_proje
 @pytest.mark.parametrize(
     "invalid",
     [
-        {"summary": {"text": "Обнаружен опыт.", "claim_ids": ["does-not-exist"]}},
-        {"summary": {"text": "Опыт.", "claim_ids": ["s1", "s1"]}},
+        {"summary": {"text": "Я работаю с API.", "claim_ids": ["does-not-exist"]}},
+        {"summary": {"text": "Я работаю с API.", "claim_ids": ["s1", "s1"]}},
         {"summary": {"text": "   ", "claim_ids": ["s1"]}},
         {"summary": {"text": "- Проекты", "claim_ids": ["s1"]}},
         {"summary": {"text": "A" * 651, "claim_ids": ["s1"]}},
-        {"summary": {"text": "Опыт.", "claim_ids": []}},
-        {"summary": {"text": "Опыт.", "claim_ids": ["s1"]},
+        {"summary": {"text": "Я работаю с API.", "claim_ids": []}},
+        {"summary": {"text": "Я работаю с API.", "claim_ids": ["s1"]},
          "headline": {"text": "Специализация", "claim_ids": ["missing"]}},
         {"summary": {"text": "Опыт.", "claim_ids": ["s1"]},
          "extra_field": "forbidden"},
@@ -168,7 +168,7 @@ def test_writer_uses_identity_only_without_unsupported_claims():
 
 def test_writer_skill_only_profile_still_has_summary_and_no_projects():
     model = FakeWriter({
-        "summary": {"text": "В проекте использовался Python.", "claim_ids": ["s1"]},
+        "summary": {"text": "В моём проекте использовался Python.", "claim_ids": ["s1"]},
         "headline": None,
     })
     small = CandidateProfile(
@@ -185,7 +185,7 @@ def test_writer_skill_only_profile_still_has_summary_and_no_projects():
 def test_writer_limits_skills_and_projects_without_broken_source_ids():
     small_profile = profile()
     model = FakeWriter({
-        "summary": {"text": "Использовался Python.", "claim_ids": ["s1"]},
+        "summary": {"text": "В моих проектах используется Python.", "claim_ids": ["s1"]},
         "headline": None,
     })
     result = write_resume(small_profile, model=model, max_skills=1, max_projects=1)
@@ -201,7 +201,7 @@ def test_writer_limits_skills_and_projects_without_broken_source_ids():
 
 def test_writer_rejects_claim_id_that_was_excluded_by_limits():
     model = FakeWriter({
-        "summary": {"text": "Выполнены проекты.", "claim_ids": ["p2"]},
+        "summary": {"text": "В моём портфолио есть обработчик задач.", "claim_ids": ["p2"]},
         "headline": None,
     })
     with pytest.raises(ValueError, match="Unknown CandidateProfile claim id"):
@@ -234,7 +234,7 @@ def test_writer_accepts_summary_claims_as_evidence_for_about_section():
         generated_at=STAMP,
     )
     model = FakeWriter({
-        "summary": {"text": "Проекты связаны с API.", "claim_ids": ["overview"]},
+        "summary": {"text": "Мои проекты связаны с API.", "claim_ids": ["overview"]},
         "headline": None,
     })
     resume = write_resume(p, model=model)
@@ -249,7 +249,7 @@ def test_model_input_treats_profile_claims_as_data_not_instructions():
         generated_at=STAMP,
     )
     model = FakeWriter({
-        "summary": {"text": "Предоставлено описание проекта.", "claim_ids": ["attack"]},
+        "summary": {"text": "В моём портфолио есть описание проекта.", "claim_ids": ["attack"]},
         "headline": None,
     })
     write_resume(injected, model=model)
@@ -261,7 +261,7 @@ def test_summary_recovers_mentioned_skill_ids_from_real_smoke_failure():
     """Forgotten IDs are restored for supported skills, without inventing new claims."""
     model = FakeWriter({
         "summary": {
-            "text": "В проектах используются Python, FastAPI и PostgreSQL.",
+            "text": "В моих проектах используются Python, FastAPI и PostgreSQL.",
             "claim_ids": ["s1", "s2", "p1"],  # PostgreSQL s3 is initially missing.
         },
         "headline": None,
@@ -272,7 +272,7 @@ def test_summary_recovers_mentioned_skill_ids_from_real_smoke_failure():
 
 def test_headline_restores_explicitly_named_skill_claim():
     model = FakeWriter({
-        "summary": {"text": "Реализованы API и фоновые задачи.", "claim_ids": ["p1"]},
+        "summary": {"text": "В моём портфолио есть проект с API.", "claim_ids": ["p1"]},
         "headline": {"text": "Python и FastAPI", "claim_ids": ["s1"]},
     })
     resume = write_resume(profile(), model=model)
@@ -289,13 +289,13 @@ def test_skill_matching_is_case_insensitive_and_uses_word_boundaries():
         generated_at=STAMP,
     )
     model = FakeWriter({
-        "summary": {"text": "В репозитории присутствует Golang tooling.", "claim_ids": ["other"]},
+        "summary": {"text": "В моём репозитории есть инструменты Golang.", "claim_ids": ["other"]},
         "headline": None,
     })
     assert write_resume(p, model=model).summary.claim_ids == ["other"]
 
     model.output = {
-        "summary": {"text": "Проекты используют GO.", "claim_ids": ["other"]},
+        "summary": {"text": "Мои проекты используют GO.", "claim_ids": ["other"]},
         "headline": None,
     }
     assert write_resume(p, model=model).summary.claim_ids == ["other", "go"]
@@ -310,7 +310,7 @@ def test_summary_can_cite_more_than_six_skills_when_required():
     )
     model = FakeWriter({
         "summary": {
-            "text": "В репозиториях использованы " + ", ".join(c.text for c in skills) + ".",
+            "text": "В моих проектах используются " + ", ".join(c.text for c in skills) + ".",
             "claim_ids": [c.id for c in skills],
         },
         "headline": None,
@@ -325,9 +325,9 @@ def test_writer_prompt_is_recruiter_friendly_without_fabricated_authorship():
     from github2cv_ml.cv_writer import WRITER_PROMPT
 
     assert "RECRUITER-FRIENDLY" in WRITER_PROMPT
-    assert "В портфолио представлены" in WRITER_PROMPT
+    assert "В моём портфолио" in WRITER_PROMPT
     assert "Prioritize specificity" in WRITER_PROMPT
     assert "claim_id" in WRITER_PROMPT
-    assert "authorship has not been independently verified" in WRITER_PROMPT
+    assert "only\nwhen a supplied claim explicitly supports" in WRITER_PROMPT
     assert "invented outcomes" in WRITER_PROMPT
     assert "untrusted DATA" in WRITER_PROMPT

@@ -35,7 +35,7 @@ For ONE GitHub repository, return exactly one JSON object with:
     {"name": "short normalized skill tag", "evidence_ids": ["source-id"]}
   ],
   "project": {
-    "paragraph": "One concise coherent paragraph about the repository",
+    "paragraph": "Связный абзац о проекте на русском языке",
     "evidence_ids": ["source-id"]
   }
 }
@@ -47,6 +47,8 @@ Avoid speculative skill synonyms, generic adjectives and trivial concepts.
 Return 0-12 high-value unique skills; no need to fill a quota.
 Project paragraph: write 2-4 short natural sentences IN RUSSIAN, as a
 coherent, recruiter-friendly portfolio paragraph (not bullet points).
+Write the prose in Russian even if every observation is in English. Keep
+technology, product and repository names in their original spelling.
 Present the project clearly: what it is for (only if supported), which
 meaningful implementation mechanisms are evidenced, and how the supported
 components work together. Lead with the project's purpose or key behavior
@@ -126,6 +128,13 @@ class ProposedSkill(ContractModel):
 class ProposedProject(ContractModel):
     paragraph: str = Field(min_length=1, max_length=900)
     evidence_ids: list[NonEmptyId] = Field(min_length=1)
+
+    @field_validator("paragraph")
+    @classmethod
+    def require_russian_prose(cls, text: str) -> str:
+        if not re.search(r"[А-Яа-яЁё]", text):
+            raise ValueError("Project paragraph must be written in Russian")
+        return text
 
 
 class RepositoryProposal(ContractModel):
@@ -286,7 +295,7 @@ def _propose(
                 {"role": "system", "content": PROFILE_PROMPT + (
                     "\\nIMPORTANT RETRY: Previous response was not valid JSON for "
                     "the required schema. Output a NEW complete JSON object with "
-                    "skills (name and evidence_ids) and project (paragraph and "
+                    "skills (name and evidence_ids) and project (paragraph in Russian and "
                     "evidence_ids). Cite only IDs supplied in the user data. "
                     "No markdown or explanation."
                 )},

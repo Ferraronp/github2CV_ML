@@ -150,8 +150,8 @@ class SequenceModel:
                 }],
             })}
         return {"content": json.dumps({
-            "project_summary": "Example retrieval project",
-            "project_type": "service",
+            "project_summary": "Пример сервиса поиска.",
+            "project_type": "Сервис",
         })}
 
 

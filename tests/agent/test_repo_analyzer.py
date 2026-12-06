@@ -38,8 +38,8 @@ class FakeModel:
         system = messages[0]["content"]
         if "Write a short project summary" in system:
             return {"content": json.dumps({
-                "project_summary": "A demonstration source search project.",
-                "project_type": "Library",
+                "project_summary": "Библиотека для поиска по исходному коду.",
+                "project_type": "Библиотека",
             })}
         if json_mode:
             return {"content": json.dumps({
@@ -85,6 +85,7 @@ def test_explore_then_extract_in_isolated_context():
     result = RepoAnalyzer(model, browser).run()
 
     assert result.status == "completed"
+    assert result.project_summary == "Библиотека для поиска по исходному коду."
     assert len(result.evidence) == 1
     evidence = result.evidence[0]
     assert evidence.observation.startswith("The module delegates")
@@ -344,6 +345,8 @@ def test_cli_writes_incomplete_json_and_markdown_when_model_is_down(tmp_path, mo
     assert saved["tool_trace"][0]["status"] == "error"
     assert "model call failed" in " ".join(saved["warnings"]).lower()
     assert "Status: `incomplete`" in report
+    assert "## О проекте" in report
+    assert saved["project_summary"] == "Не удалось сформировать описание проекта на русском языке."
 
 
 def test_no_tool_call_records_model_content_for_diagnostics():

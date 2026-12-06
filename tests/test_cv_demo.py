@@ -63,7 +63,7 @@ class FakeModel:
         self.answer = answer or {
             "headline": {"text": "API и фоновые задачи", "claim_ids": ["p1", "p2"]},
             "summary": {
-                "text": "В репозиториях представлены API и фоновые задачи.",
+                "text": "В моих проектах есть API и обработка фоновых задач.",
                 "claim_ids": ["p1", "p2"],
             },
         }
@@ -112,6 +112,7 @@ def test_cli_generates_resume_from_cached_json_and_zip(tmp_path):
     assert "observations" not in json.dumps(trace)
     preview = (destination / "resume_preview.md").read_text("utf-8")
     assert "## О себе" in preview
+    assert "В моих проектах есть API и обработка фоновых задач" in preview
     assert "Python, FastAPI" in preview
     assert "### example/api" in preview
     assert "### example/worker" in preview
@@ -176,7 +177,7 @@ def test_model_failure_does_not_write_partial_resume_artifacts(tmp_path):
     with pytest.raises(ValueError, match="Unknown CandidateProfile claim id"):
         generate_resume_artifacts(
             source, model=FakeModel({
-                "summary": {"text": "Неизвестный факт.", "claim_ids": ["invented"]}
+                "summary": {"text": "Я сообщил неизвестный факт.", "claim_ids": ["invented"]}
             }), output_dir=result_dir,
         )
     assert not result_dir.exists()
@@ -209,7 +210,7 @@ def test_cv_trace_exposes_auto_recovered_skill_references(tmp_path):
     source.write_text(_profile().model_dump_json(), encoding="utf-8")
     model = FakeModel({
         "summary": {
-            "text": "В репозитории используются Python и FastAPI.",
+            "text": "В моём проекте используются Python и FastAPI.",
             "claim_ids": ["s1"],  # Model omitted reference for FastAPI.
         },
         "headline": None,

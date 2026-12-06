@@ -118,17 +118,17 @@ def test_multi_repository_profile_uses_model_selected_skills_and_source_ids():
     model = FakeProfileModel({
         "example/api": proposal(
             [("FastAPI", ["a1", "a2"]), ("Redis", ["a1"]), ("SQLAlchemy", ["a3"])],
-            "The repository implements a FastAPI service with Redis integration.",
+            "Сервис на FastAPI интегрирован с Redis.",
             ["a1", "a3"],
         ),
         "example/worker": proposal(
             [("FastAPI", ["b1"]), ("PostgreSQL", ["b1", "b2"])],
-            "The repository implements a worker using PostgreSQL upserts.",
+            "Обработчик записывает и обновляет данные в PostgreSQL.",
             ["b1", "b2"],
         ),
         "example/tests": proposal(
             [("Redis", ["c1"]), ("Pytest", ["c1"])],
-            "The repository contains Pytest checks for Redis integration.",
+            "Тесты Pytest проверяют интеграцию с Redis.",
             ["c1"],
         ),
     })
@@ -146,7 +146,7 @@ def test_multi_repository_profile_uses_model_selected_skills_and_source_ids():
         "a1", "a2", "b1",
     ]
     assert len(projects) == 3
-    assert projects[0].text.startswith("example/api: The repository")
+    assert projects[0].text.startswith("example/api: Сервис на FastAPI")
     assert all("I built" not in c.text for c in projects)
     assert len(model.calls) == 4  # three repositories, then one synonym check
     assert [call["repository"] for call in model.calls if "repository" in call] == [
@@ -164,7 +164,7 @@ def test_open_vocabulary_skill_can_be_extracted_without_code_changes():
     model = FakeProfileModel({
         "example/infra": proposal(
             [("Nix Flakes", ["nix"])],
-            "The project uses Nix Flakes to manage builds.",
+            "Проект использует Nix Flakes для управления сборкой.",
             ["nix"],
         ),
     })
@@ -187,13 +187,13 @@ def test_skill_rank_counts_repositories_not_repeated_mentions():
     model = FakeProfileModel({
         "example/one": proposal(
             [("FastAPI", [f"p{i}" for i in range(15)])],
-            "This service has FastAPI routes.", ["p0", "p1"],
+            "Сервис предоставляет маршруты FastAPI.", ["p0", "p1"],
         ),
         "example/two": proposal(
-            [("Redis", ["r1"])], "This service uses Redis caching.", ["r1"],
+            [("Redis", ["r1"])], "Сервис использует Redis для кэширования.", ["r1"],
         ),
         "example/three": proposal(
-            [("Redis", ["r2"])], "This service uses Redis caching.", ["r2"],
+            [("Redis", ["r2"])], "Сервис использует Redis для кэширования.", ["r2"],
         ),
     })
     profile = build_candidate_profile(
@@ -213,7 +213,7 @@ def test_duplicate_skill_names_are_merged_case_insensitively():
     model = FakeProfileModel({
         "example/api": proposal(
             [("FastAPI", ["a"]), (" fastapi ", ["b"])],
-            "The repository exposes an HTTP API.", ["a", "b"],
+            "Сервис предоставляет HTTP API.", ["a", "b"],
         )
     })
     profile = build_candidate_profile(items, candidate=CANDIDATE, model=model)
@@ -235,11 +235,11 @@ def test_project_ranking_prefers_diversity_over_repeated_technology():
     ]
     model = FakeProfileModel({
         "example/noisy": proposal(
-            [("FastAPI", ["r0"])], "An API service.", ["r0"],
+            [("FastAPI", ["r0"])], "Сервис предоставляет API.", ["r0"],
         ),
         "example/diverse": proposal(
             [("PostgreSQL", ["d1"]), ("Redis", ["d2"]), ("Pytest", ["d3"])],
-            "The service handles row locking and cache operations with tests.",
+            "Сервис блокирует строки и работает с кэшем. Эти операции покрыты тестами.",
             ["d1", "d2", "d3"],
         ),
     })
@@ -260,11 +260,11 @@ def test_input_order_does_not_change_output_with_stable_model_responses():
     answers = {
         "example/api": proposal(
             [("FastAPI", ["a1"]), ("Redis", ["a1"])],
-            "The API uses FastAPI and Redis.", ["a1", "a2"],
+            "API использует FastAPI и Redis.", ["a1", "a2"],
         ),
         "example/worker": proposal(
             [("Redis", ["b1"]), ("SQLAlchemy", ["b1"])],
-            "The worker uses SQLAlchemy and Redis.", ["b1"],
+            "Обработчик использует SQLAlchemy и Redis.", ["b1"],
         ),
     }
     p1 = build_candidate_profile(items, candidate=CANDIDATE, model=FakeProfileModel(answers))
@@ -279,10 +279,10 @@ def test_cached_and_fresh_analyses_share_one_pipeline_without_github_calls():
     worker = analyze("worker", [evidence("b", "worker", "Redis task queue")])
     responses = {
         "example/api": proposal(
-            [("FastAPI", ["a"])], "The project implements an API.", ["a"]
+            [("FastAPI", ["a"])], "Проект реализует API.", ["a"]
         ),
         "example/worker": proposal(
-            [("Redis", ["b"])], "The project implements a task queue.", ["b"]
+            [("Redis", ["b"])], "Проект реализует очередь задач.", ["b"]
         ),
     }
     cached_api = RepoAnalysis.model_validate_json(api.model_dump_json())
@@ -303,7 +303,7 @@ def test_duplicate_cached_evidence_is_idempotent():
     item = evidence("id", "api", "FastAPI")
     model = FakeProfileModel({
         "example/api": proposal(
-            [("FastAPI", ["id"])], "The repository uses FastAPI.", ["id"],
+            [("FastAPI", ["id"])], "В проекте используется FastAPI.", ["id"],
         ),
     })
     profile = build_profile_from_analyses(
@@ -336,11 +336,11 @@ def test_max_skills_and_projects_apply_after_model_inference():
     model = FakeProfileModel({
         "example/api": proposal(
             [("FastAPI", ["a"]), ("Redis", ["a"]), ("PostgreSQL", ["a"])],
-            "An API backed by databases and cache.", ["a"],
+            "API работает с базой данных и кэшем.", ["a"],
         ),
         "example/worker": proposal(
             [("Pytest", ["b"]), ("Docker", ["b"]), ("Python", ["b"])],
-            "A Python worker tested using Pytest.", ["b"],
+            "Обработчик на Python покрыт тестами Pytest.", ["b"],
         ),
     })
     profile = build_candidate_profile(
@@ -353,10 +353,10 @@ def test_max_skills_and_projects_apply_after_model_inference():
 @pytest.mark.parametrize(
     "wrong",
     [
-        proposal([("FastAPI", ["missing"])], "API implementation.", ["a"]),
-        proposal([("FastAPI", ["a"])], "API implementation.", ["missing"]),
+        proposal([("FastAPI", ["missing"])], "Реализация API.", ["a"]),
+        proposal([("FastAPI", ["a"])], "Реализация API.", ["missing"]),
         {"skills": [{"name": "FastAPI", "evidence_ids": ["a"]}]},
-        proposal([(" ", ["a"])], "API implementation.", ["a"]),
+        proposal([(" ", ["a"])], "Реализация API.", ["a"]),
     ],
 )
 def test_model_cannot_use_unknown_ids_or_malformed_output(wrong):
@@ -440,10 +440,10 @@ def test_extractor_ids_are_distinct_for_same_claim_in_two_repositories():
     assert first.id != second.id
     model = FakeProfileModel({
         "example/api": proposal(
-            [("FastAPI", [first.id])], "An API.", [first.id],
+            [("FastAPI", [first.id])], "Интерфейс API.", [first.id],
         ),
         "example/worker": proposal(
-            [("FastAPI", [second.id])], "A worker.", [second.id],
+            [("FastAPI", [second.id])], "Обработчик задач.", [second.id],
         ),
     })
     profile = build_candidate_profile(
@@ -470,11 +470,11 @@ def test_reviewer_blocker_keeps_all_evidence_but_counts_each_repo_once():
                 ("FastAPI", ["a2"]),
                 ("Redis", ["z1"]),
             ],
-            "This API provides HTTP endpoints.", ["a1", "a2"],
+            "API предоставляет точки входа по HTTP.", ["a1", "a2"],
         ),
         "example/worker": proposal(
             [("FastAPI", ["b1", "b2", "b1"])],
-            "This service integrates with FastAPI.", ["b1", "b2"],
+            "Сервис интегрируется с FastAPI.", ["b1", "b2"],
         ),
     })
     profile = build_candidate_profile(items, candidate=CANDIDATE, model=model)
@@ -495,11 +495,11 @@ def test_reviewer_blocker_reconciles_postgres_and_postgresql_without_dictionary(
         {
             "example/api": proposal(
                 [("Postgres", ["a"])],
-                "This repository manages Postgres transactions.", ["a"],
+                "Проект управляет транзакциями Postgres.", ["a"],
             ),
             "example/worker": proposal(
                 [("PostgreSQL", ["b", "c"])],
-                "The worker uses PostgreSQL locking.", ["b", "c"],
+                "Обработчик использует блокировки PostgreSQL.", ["b", "c"],
             ),
         },
         merges=[{
@@ -525,10 +525,10 @@ def test_distinct_technologies_stay_separate_when_no_equivalence_proposed():
     ]
     model = FakeProfileModel({
         "example/api": proposal(
-            [("Python", ["a"])], "Python implementation.", ["a"],
+            [("Python", ["a"])], "Реализация на Python.", ["a"],
         ),
         "example/worker": proposal(
-            [("PyTorch", ["b"])], "PyTorch implementation.", ["b"],
+            [("PyTorch", ["b"])], "Реализация на PyTorch.", ["b"],
         ),
     })
     profile = build_candidate_profile(items, candidate=CANDIDATE, model=model)
@@ -579,7 +579,7 @@ def test_reconciliation_fails_closed_for_invalid_or_unjustified_merges(merges, m
     model = FakeProfileModel({
         "example/api": proposal(
             [("Redis", ["a"]), ("FastAPI", ["a"]), ("SQLAlchemy", ["b"])],
-            "API and database implementation.", ["a", "b"],
+            "Проект реализует API и подключение к базе данных.", ["a", "b"],
         )
     }, merges=merges)
     with pytest.raises(ValueError, match=match):
@@ -590,7 +590,7 @@ def test_no_reconciliation_when_single_skill_or_no_evidence():
     model = FakeProfileModel({
         "example/api": proposal(
             [("FastAPI", ["a", "b"])],
-            "An API service.", ["a"],
+            "Сервис предоставляет API.", ["a"],
         ),
     })
     profile = build_candidate_profile(
