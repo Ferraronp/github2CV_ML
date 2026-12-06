@@ -333,6 +333,26 @@ def test_qwen_category_to_tool_merge_is_rejected_but_spelling_merge_survives():
     assert model.events[-1]["skipped"] == 1
 
 
+def test_skill_aliases_preserve_programming_language_symbols():
+    payload = {
+        "task": "skill_reconciliation",
+        "skills": [{"name": name} for name in ("C", "C#", "C++")],
+    }
+    model = RecoveringModel(Responses({"merges": [
+        {"canonical": "C", "aliases": ["C#", "C++"],
+         "reason": "The model incorrectly treats the symbols as decorative."},
+        {"canonical": "C++", "aliases": ["C#"],
+         "reason": "The model incorrectly treats the two languages as equivalent."},
+    ]}))
+
+    answer = model.complete([
+        {"role": "user", "content": json.dumps(payload)},
+    ], json_mode=True)
+
+    assert json.loads(answer["content"]) == {"merges": []}
+    assert model.events[-1]["skipped"] == 2
+
+
 
 def test_gemma_recommended_sampling_keeps_llm_and_vlm_integration_distinct():
     """Real Gemma 1.0 run incorrectly equated LLM and VLM integration."""

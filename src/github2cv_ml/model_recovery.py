@@ -237,11 +237,11 @@ class RecoveringModel:
             # A model's explanation is NOT proof of semantic equivalence.
             # Qwen merged the actual database Qdrant with the general skill
             # "Vector Search" in a real smoke run. Until a reviewed synonym
-            # ontology exists, only accept superficial punctuation/case/spacing
-            # variants (e.g. "Fast-API" vs "FastAPI").
+            # ontology exists, only ignore case, whitespace, and hyphens
+            # (e.g. "Fast-API" vs "FastAPI"). Keep symbols such as + and #.
             def spelling(value: str) -> str:
                 return "".join(
-                    char for char in value.casefold() if char.isalnum()
+                    char for char in value.casefold() if char != "-" and not char.isspace()
                 )
             if any(
                 spelling(alias) != spelling(names_by_key[key])
