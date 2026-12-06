@@ -65,7 +65,7 @@ class RecoveringModel:
                     "SCHEMA AND EVIDENCE REPAIR: Previous response was rejected: "
                     f"{feedback}. Return the full JSON object, with skills "
                     "(each with name and NONEMPTY evidence_ids) and project "
-                    "(paragraph and NONEMPTY evidence_ids). Copy ONLY exact ids "
+                    "(paragraph in Russian and NONEMPTY evidence_ids). Copy ONLY exact ids "
                     "from the original observations. Remove unsupported skills. "
                     "Never invent or guess evidence IDs."
                 )
@@ -73,6 +73,7 @@ class RecoveringModel:
                 instruction = (
                     "CV SCHEMA AND CLAIM REPAIR: Previous response was rejected: "
                     f"{feedback}. Return full JSON summary and optional headline. "
+                    'Start the Russian summary with "Я" or "В моём портфолио". '
                     "Use only existing claim_ids from the input; no made-up "
                     "technologies, seniority or achievements. Do NOT put claim "
                     "IDs or evidence IDs into visible text, only in claim_ids."
@@ -311,18 +312,18 @@ class RecoveringModel:
         if projects:
             selected = projects[:3]
             text = (
-                "В портфолио представлены проекты, сведения о которых получены "
-                "из анализа доступных репозиториев."
+                "В моём портфолио собраны проекты, описания которых основаны "
+                "на материалах из репозиториев."
             )
         elif skills:
             selected = skills[:1]
             text = (
-                "В изученных репозиториях представлены технические сведения "
-                "о применяемых инструментах и технологиях."
+                "В моём портфолио перечислены инструменты и технологии "
+                "из рассмотренных репозиториев."
             )
         else:
             selected = claims[:1]
-            text = "В портфолио представлены технические сведения из репозиториев."
+            text = "В моём портфолио собраны технические материалы из репозиториев."
         return {
             "summary": {"text": text, "claim_ids": [claim["id"] for claim in selected]},
             "headline": None,

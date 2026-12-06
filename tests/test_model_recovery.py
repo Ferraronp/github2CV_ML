@@ -72,6 +72,20 @@ def test_qwen_unknown_evidence_recovered_only_with_real_input_id():
     assert len(recovering.events) == 1
 
 
+def test_english_project_paragraph_is_retried_with_same_evidence():
+    english = proposal()
+    english["project"]["paragraph"] = "The project uses Qdrant for retrieval."
+    russian = proposal()
+    llm = Responses(english, russian)
+    recovering = RecoveringModel(llm)
+
+    response = recovering.complete(request(), json_mode=True)
+
+    assert json.loads(response["content"]) == russian
+    assert "paragraph in Russian" in llm.calls[1]["system"]
+    assert recovering.events[0]["kind"] == "retry"
+
+
 def test_gemma_missing_project_ids_then_empty_skill_recovered_by_omission():
     llm = Responses(
         {"skills": [{"name": "Qdrant", "evidence_ids": [EVIDENCE_A]}],
@@ -157,7 +171,7 @@ def test_gemma_claim_ids_not_printed_in_final_resume():
     summary = {
         "summary": {
             "text": (
-                "В портфолио представлены RAG-проекты "
+                "В моём портфолио есть RAG-проекты "
                 f"({PROJECT_CLAIM}). Также используется Python."
             ),
             "claim_ids": [PROJECT_CLAIM, "s1"],
@@ -177,7 +191,7 @@ def test_gemma_inline_known_id_missing_from_array_is_added_not_guessed():
     input_profile.claims[3].id = PROJECT_CLAIM
     result = write_resume(input_profile, model=Responses({
         "summary": {
-            "text": f"Проекты включают API ({PROJECT_CLAIM}).",
+            "text": f"В моём портфолио есть проект с API ({PROJECT_CLAIM}).",
             "claim_ids": ["s1"],
         },
         "headline": None,
@@ -190,7 +204,7 @@ def test_unknown_inline_claim_token_is_rejected():
     invalid = "claim-project-ffffffffffffffff"
     with pytest.raises(ValueError, match="Unknown inline"):
         write_resume(profile(), model=Responses({
-            "summary": {"text": f"В коде найдено API ({invalid}).", "claim_ids": ["s1"]},
+            "summary": {"text": f"В моём проекте есть API ({invalid}).", "claim_ids": ["s1"]},
             "headline": None,
         }))
 
@@ -199,15 +213,31 @@ def test_persistent_invalid_cv_uses_conservative_summary_with_existing_id():
     input_profile = profile()
     llm = Responses(*[
         {"summary": {
-            "text": "Выдуманный senior опыт.", "claim_ids": ["not-real"]
+            "text": "Я выдумал senior опыт.", "claim_ids": ["not-real"]
         }} for _ in range(3)
     ])
     recovering = RecoveringModel(llm)
     resume = write_resume(input_profile, model=recovering)
     assert resume.summary is not None
+    assert resume.summary.text.startswith("В моём портфолио")
     assert "senior" not in resume.summary.text
     assert set(resume.summary.claim_ids) <= {c.id for c in input_profile.claims}
     assert recovering.events[-1]["kind"] == "conservative_fallback"
+
+
+def test_third_person_about_me_is_retried_without_changing_references():
+    llm = Responses(
+        {"summary": {"text": "Кандидат реализовал API.", "claim_ids": ["p1"]}},
+        {"summary": {"text": "В моём портфолио есть проект с API.", "claim_ids": ["p1"]}},
+    )
+    recovering = RecoveringModel(llm)
+
+    resume = write_resume(profile(), model=recovering)
+
+    assert resume.summary.text == "В моём портфолио есть проект с API."
+    assert resume.summary.claim_ids == ["p1"]
+    assert len(llm.calls) == 2
+    assert recovering.events[0]["kind"] == "retry"
 
 
 def test_regular_tool_calls_do_not_trigger_schema_repair():
@@ -236,7 +266,7 @@ def test_gemma_square_bracket_claim_citations_are_not_visible():
     llm = Responses({
         "summary": {
             "text": (
-                f"RAG использует векторный поиск [{PROJECT_CLAIM}]. "
+                f"В моём RAG-проекте используется векторный поиск [{PROJECT_CLAIM}]. "
                 f"Технологии доступны в проектах [{PROJECT_CLAIM}, {skill_id}]."
             ),
             "claim_ids": [PROJECT_CLAIM, skill_id],

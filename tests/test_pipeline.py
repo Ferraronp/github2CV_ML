@@ -99,8 +99,9 @@ class FakeThreeStageModel:
                 }],
             })}
         if "Write a short project summary" in system:
+            assert "in Russian" in system
             return {"content": json.dumps({
-                "project_summary": "Simple HTTP API",
+                "project_summary": "Сервис предоставляет HTTP API.",
                 "project_type": "API",
             })}
         if "You create an evidence-based technical candidate profile" in system:
@@ -120,13 +121,13 @@ class FakeThreeStageModel:
         if "You are a professional CV editor" in system:
             if self.broken_cv:
                 return {"content": json.dumps({
-                    "summary": {"text": "Придуманное утверждение.", "claim_ids": ["fake"]}
+                    "summary": {"text": "Я придумал утверждение.", "claim_ids": ["fake"]}
                 })}
             project_ids = [c["id"] for c in data["claims"] if c["kind"] == "project"]
             skill_ids = [c["id"] for c in data["claims"] if c["kind"] == "skill"]
             return {"content": json.dumps({
                 "summary": {
-                    "text": "В портфолио представлены API-проекты на FastAPI.",
+                    "text": "В моём портфолио есть проекты с HTTP API на FastAPI.",
                     "claim_ids": skill_ids + project_ids,
                 },
                 "headline": None,
@@ -160,11 +161,13 @@ def test_real_vertical_slice_accepts_two_repos_and_preserves_all_provenance(tmp_
     assert result.profile is not None
     assert result.resume is not None
     assert result.resume.candidate_name == "Тестовый разработчик"
+    assert result.resume.summary.text.startswith("В моём портфолио")
     assert len([c for c in result.profile.claims if c.kind == "project"]) == 2
     assert len([c for c in result.profile.claims if c.kind == "skill"]) == 1
     assert len(result.resume.sections) == 2
     assert result.resume.sections[0].title == "Ключевые навыки"
     assert len(result.resume.sections[1].items) == 2
+    assert all("реализует API на FastAPI" in item.text for item in result.resume.sections[1].items)
     assert len(result.profile_trace) == 2  # same skill: no alias reconciliation
     assert len(result.cv_trace) == 1
     assert len(github.branch_refs) == 2
