@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -18,13 +19,16 @@ from uuid import NAMESPACE_URL, uuid5
 from github2cv_ml.agent.runner import ChatModel, RepoAnalysis
 from github2cv_ml.pipeline import (
     PipelineProblem,
+    PipelineProgress,
     PipelineRequest,
     PipelineResult,
     PipelineStatus,
+    ProgressStage,
     normalize_repository,
     run_pipeline,
 )
 from github2cv_ml.worker_contracts import (
+    MLJobProgress,
     MLJobRequest,
     MLJobResult,
     MLRepositoryResult,
@@ -37,6 +41,19 @@ MAX_EVENT_BYTES = 4_000_000
 
 def response_id(request: MLJobRequest):
     return uuid5(NAMESPACE_URL, f"resumehub.ml.v2:{request.message_id}:{request.job_id}")
+
+
+def _progress_message(update: PipelineProgress) -> str:
+    return {
+        ProgressStage.CHECKING_CACHE: "Checking for cached repository analyses.",
+        ProgressStage.COLLECTING_REPOSITORY: f"Collecting GitHub data for {update.repository}.",
+        ProgressStage.ANALYZING_REPOSITORY: f"Analyzing {update.repository}.",
+        ProgressStage.REPOSITORY_PROCESSED: (
+            f"Processed {update.processed_repositories}/{update.total_repositories} repositories."
+        ),
+        ProgressStage.BUILDING_PROFILE: "Building the candidate profile.",
+        ProgressStage.GENERATING_RESUME: "Generating the resume.",
+    }[update.stage]
 
 
 def _public_problems(problems: list[PipelineProblem]) -> list[PipelineProblem]:
@@ -124,7 +141,12 @@ class JobProcessor:
         self.model_id = model_id
         self.max_event_bytes = max_event_bytes
 
-    def process(self, request: MLJobRequest) -> MLJobResult:
+    def process(
+        self,
+        request: MLJobRequest,
+        *,
+        on_progress: Callable[[MLJobProgress], None] | None = None,
+    ) -> MLJobResult:
         started = time.monotonic()
         with WorkerStore(self.db_path) as store:
             claimed = store.claim(request)
@@ -138,6 +160,33 @@ class JobProcessor:
             lease_token = claimed
             stopped = threading.Event()
             lease_lost = threading.Event()
+            sequence = 0
+            repo_ids = {
+                normalize_repository(item.repository_url): item.repo_id
+                for item in request.repositories
+            }
+
+            def report(update: PipelineProgress) -> None:
+                nonlocal sequence
+                if on_progress is None:
+                    return
+                store.attempt_count(str(request.message_id), lease_token=lease_token)
+                sequence += 1
+                on_progress(MLJobProgress(
+                    message_id=uuid5(
+                        response_id(request), f"progress:{lease_token}:{sequence}"
+                    ),
+                    request_message_id=request.message_id,
+                    job_id=request.job_id,
+                    input_revision=request.input_revision,
+                    attempt=lease_token,
+                    sequence=sequence,
+                    stage=update.stage,
+                    message=_progress_message(update),
+                    processed_repositories=update.processed_repositories,
+                    total_repositories=update.total_repositories,
+                    repo_id=repo_ids[update.repository] if update.repository else None,
+                ))
 
             def keep_alive() -> None:
                 # The heartbeat belongs to the exact claim generation, not to
@@ -165,11 +214,15 @@ class JobProcessor:
             heartbeat.start()
             try:
                 try:
-                    result = self._run(request, store)
+                    if on_progress is not None:
+                        report(PipelineProgress(ProgressStage.CHECKING_CACHE, 0, len(repo_ids)))
+                    result = self._run(
+                        request, store, on_progress=report if on_progress is not None else None
+                    )
                     # The normal result may exceed the broker limit. A compact
                     # failed event preserves the job identity, but it may also
                     # exceed an unusually small limit (many repositories).
-                    if len(result.model_dump_json().encode("utf-8")) > self.max_event_bytes:
+                    if len(result.to_broker_body()) > self.max_event_bytes:
                         result = MLJobResult(
                             type="github.report.failed",
                             message_id=response_id(request),
@@ -188,7 +241,7 @@ class JobProcessor:
                             ],
                             error="Result exceeded RabbitMQ message limit; cached analyses retained",
                         )
-                    if len(result.model_dump_json().encode("utf-8")) > self.max_event_bytes:
+                    if len(result.to_broker_body()) > self.max_event_bytes:
                         logger.warning(
                             "ml_fallback_exceeds_limit",
                             extra={"job_id": str(request.job_id)},
@@ -246,7 +299,13 @@ class JobProcessor:
         )
         return result
 
-    def _run(self, request: MLJobRequest, store: WorkerStore) -> MLJobResult:
+    def _run(
+        self,
+        request: MLJobRequest,
+        store: WorkerStore,
+        *,
+        on_progress: Callable[[PipelineProgress], None] | None,
+    ) -> MLJobResult:
         keys = {
             normalize_repository(item.repository_url): analysis_cache_key(
                 item.repository_url, item.commit_sha, request.options, self.model_id
@@ -303,5 +362,6 @@ class JobProcessor:
             cached_analyses=cached,
             pinned_shas=pinned,
             on_analysis=persist,
+            on_progress=on_progress,
         )
         return _result_for(request, pipeline, hits)

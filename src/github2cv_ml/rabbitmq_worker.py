@@ -24,11 +24,13 @@ from pydantic import ValidationError
 
 from github2cv_ml.agent.runner import LocalOpenAIModel
 from github2cv_ml.collectors.github_client import GitHubApiClient
-from github2cv_ml.worker_contracts import MLJobRequest
+from github2cv_ml.worker_contracts import MLJobProgress, MLJobRequest, MLJobResult
 from github2cv_ml.worker_service import MAX_EVENT_BYTES, JobProcessor
 from github2cv_ml.worker_store import IdempotencyConflict, JobBusy, LeaseLost
 
 logger = logging.getLogger("github2cv_ml.rabbitmq_worker")
+PROGRESS_TTL_SECONDS = 300
+PROGRESS_PUBLISH_TIMEOUT = 2
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,8 @@ class RabbitSettings:
     completed_key: str = "github.report.completed"
     failed_key: str = "github.report.failed"
     message_limit: int = MAX_EVENT_BYTES
+    progress_queue: str = "resumehub.ml.progress"
+    progress_key: str = "github.report.progress"
 
     @classmethod
     def from_env(cls) -> "RabbitSettings":
@@ -60,6 +64,8 @@ class RabbitSettings:
             completed_key=os.getenv("ML_COMPLETED_KEY", "github.report.completed"),
             failed_key=os.getenv("ML_FAILED_KEY", "github.report.failed"),
             message_limit=int(os.getenv("ML_MESSAGE_BYTES", str(MAX_EVENT_BYTES))),
+            progress_queue=os.getenv("ML_PROGRESS_QUEUE", "resumehub.ml.progress"),
+            progress_key=os.getenv("ML_PROGRESS_KEY", "github.report.progress"),
         )
 
 
@@ -112,6 +118,41 @@ class RabbitMLWorker:
             timeout=20,
         )
 
+    async def _publish_event(
+        self,
+        event: MLJobProgress | MLJobResult,
+        body: bytes,
+        routing_key: str,
+        *,
+        timeout: int = 20,
+        expiration: int | None = None,
+    ) -> None:
+        if self._exchange is None:
+            raise RuntimeError("RabbitMQ exchange not ready")
+        await self._exchange.publish(
+            aio_pika.Message(
+                body=body,
+                content_type="application/json",
+                delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+                type=event.type,
+                message_id=str(event.message_id),
+                correlation_id=str(event.job_id),
+                expiration=expiration,
+            ),
+            routing_key=routing_key,
+            mandatory=True,
+            timeout=timeout,
+        )
+
+    async def _publish_progress(self, event: MLJobProgress) -> None:
+        body = event.model_dump_json().encode()
+        if len(body) > self.settings.message_limit:
+            raise ValueError("Progress event exceeded RabbitMQ message limit")
+        await self._publish_event(
+            event, body, self.settings.progress_key,
+            timeout=PROGRESS_PUBLISH_TIMEOUT, expiration=PROGRESS_TTL_SECONDS,
+        )
+
     async def consume(self, message: AbstractIncomingMessage) -> None:
         try:
             if len(message.body) > self.settings.message_limit:
@@ -133,9 +174,29 @@ class RabbitMLWorker:
             return
 
         job_id = str(request.job_id)
+        loop = asyncio.get_running_loop()
+        progress_available = True
+
+        def report_progress(event: MLJobProgress) -> None:
+            nonlocal progress_available
+            if not progress_available:
+                return
+            pending = asyncio.run_coroutine_threadsafe(self._publish_progress(event), loop)
+            try:
+                pending.result(timeout=PROGRESS_PUBLISH_TIMEOUT + 1)
+            except Exception as exc:
+                pending.cancel()
+                progress_available = False
+                logger.warning(
+                    "ml_progress_publish_failed",
+                    extra={"job_id": job_id, "stage": type(exc).__name__},
+                )
+
         try:
-            result = await asyncio.to_thread(self.processor.process, request)
-            body = result.model_dump_json().encode()
+            result = await asyncio.to_thread(
+                self.processor.process, request, on_progress=report_progress
+            )
+            body = result.to_broker_body()
             if len(body) > self.settings.message_limit:
                 # Even the compact MLJobResult can exceed a tiny limit when
                 # the request has many repositories. This is permanent, not
@@ -153,21 +214,7 @@ class RabbitMLWorker:
                 if result.type == "github.report.completed"
                 else self.settings.failed_key
             )
-            if self._exchange is None:
-                raise RuntimeError("RabbitMQ exchange not ready")
-            await self._exchange.publish(
-                aio_pika.Message(
-                    body=body,
-                    content_type="application/json",
-                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
-                    type=result.type,
-                    message_id=str(result.message_id),
-                    correlation_id=job_id,
-                ),
-                routing_key=routing_key,
-                mandatory=True,
-                timeout=20,
-            )
+            await self._publish_event(result, body, routing_key)
             # Publisher confirm completed: backend will separately ACK after DB commit.
             await message.ack()
             logger.info(
@@ -236,6 +283,8 @@ class RabbitMLWorker:
             )
             for key in (self.settings.completed_key, self.settings.failed_key):
                 await responses.bind(exchange, routing_key=key)
+            progress = await channel.declare_queue(self.settings.progress_queue, durable=True)
+            await progress.bind(exchange, routing_key=self.settings.progress_key)
             self._exchange = exchange
             self._dead_exchange = dead
             tag = await requests.consume(self.consume)

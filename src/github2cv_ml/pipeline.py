@@ -9,6 +9,7 @@ partial evidence is never silently represented as a complete analysis.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any, Iterable, Literal
@@ -47,6 +48,23 @@ class PipelineStage(StrEnum):
     ANALYZE = "analyze"
     PROFILE = "profile"
     RESUME = "resume"
+
+
+class ProgressStage(StrEnum):
+    CHECKING_CACHE = "checking_cache"
+    COLLECTING_REPOSITORY = "collecting_repository"
+    ANALYZING_REPOSITORY = "analyzing_repository"
+    REPOSITORY_PROCESSED = "repository_processed"
+    BUILDING_PROFILE = "building_profile"
+    GENERATING_RESUME = "generating_resume"
+
+
+@dataclass(frozen=True)
+class PipelineProgress:
+    stage: ProgressStage
+    processed_repositories: int
+    total_repositories: int
+    repository: str | None = None
 
 
 class PipelineRequest(ContractModel):
@@ -164,6 +182,7 @@ def run_pipeline(
     cached_analyses: Iterable[RepoAnalysis] = (),
     pinned_shas: Mapping[str, str] | None = None,
     on_analysis: Callable[[RepoAnalysis], None] | None = None,
+    on_progress: Callable[[PipelineProgress], None] | None = None,
 ) -> PipelineResult:
     """Run sequential multi-repo collection and the two independent LLM stages.
 
@@ -171,6 +190,7 @@ def run_pipeline(
     The function never writes files, makes no HTTP server, and does not run
     untrusted repository code. The caller can persist all artifacts separately.
     Failed repos are reported but do not prevent healthy repos reaching CV.
+    Progress counts include cached and failed repositories once handled.
     """
     if not isinstance(request, PipelineRequest):
         raise TypeError("run_pipeline requires PipelineRequest")
@@ -212,9 +232,17 @@ def run_pipeline(
     result = PipelineResult(
         status=PipelineStatus.FAILED, request=request, analyses=list(retained)
     )
-    for ref in request.repositories:
+
+    def notify(stage: ProgressStage, processed: int, repository: str | None = None) -> None:
+        if on_progress is not None:
+            on_progress(PipelineProgress(stage, processed, len(seen), repository))
+
+    if retained:
+        notify(ProgressStage.REPOSITORY_PROCESSED, len(retained))
+    for count_after, ref in enumerate(request.repositories, start=len(retained) + 1):
         key = normalize_repository(ref)
         owner, name = key.split("/", 1)
+        notify(ProgressStage.COLLECTING_REPOSITORY, count_after - 1, key)
         try:
             metadata = github_client.get_repository(owner, name)
             if metadata.get("private") is True or metadata.get("visibility") not in (
@@ -234,8 +262,10 @@ def run_pipeline(
             result.problems.append(
                 _problem(PipelineStage.COLLECT, "collect_failed", exc, repository=key)
             )
+            notify(ProgressStage.REPOSITORY_PROCESSED, count_after, key)
             continue
         result.snapshots.append(snapshot)
+        notify(ProgressStage.ANALYZING_REPOSITORY, count_after - 1, key)
         try:
             browser = RepositoryBrowser(
                 client=github_client, snapshot=snapshot, commit_sha=sha
@@ -250,12 +280,14 @@ def run_pipeline(
             result.problems.append(
                 _problem(PipelineStage.ANALYZE, "analyze_failed", exc, repository=key)
             )
+            notify(ProgressStage.REPOSITORY_PROCESSED, count_after, key)
             continue
         result.analyses.append(analysis)
         if on_analysis is not None:
             # Persist every completed repository before starting the next one.
             # A worker restart must not lose all previous expensive LLM calls.
             on_analysis(analysis)
+        notify(ProgressStage.REPOSITORY_PROCESSED, count_after, key)
     # Apply exactly the same quality checks to fresh and cached analyses.
     # A cached analysis is not automatically a *completed* analysis.
     for analysis in result.analyses:
@@ -284,6 +316,7 @@ def run_pipeline(
         ))
         return result
 
+    notify(ProgressStage.BUILDING_PROFILE, len(seen))
     recovering = RecoveringModel(model)
     observed_profile = TracingProfileModel(recovering)
     try:
@@ -309,6 +342,7 @@ def run_pipeline(
         result.profile_trace = observed_profile.calls
         result.correction_events = list(recovering.events)
 
+    notify(ProgressStage.GENERATING_RESUME, len(seen))
     observed_writer = TracingWriterModel(recovering)
     try:
         result.resume = write_resume(

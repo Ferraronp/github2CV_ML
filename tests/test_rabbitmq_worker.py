@@ -5,11 +5,17 @@ import json
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid5
 
-from test_pipeline import _worker_request
+from test_pipeline import FakeGitHub, FakeThreeStageModel, _worker_request
 
-from github2cv_ml.pipeline import PipelineStatus
+from github2cv_ml.pipeline import PipelineStatus, ProgressStage
 from github2cv_ml.rabbitmq_worker import RabbitMLWorker, RabbitSettings
-from github2cv_ml.worker_contracts import MLJobRequest, MLJobResult, MLRepositoryResult
+from github2cv_ml.worker_contracts import (
+    MLJobProgress,
+    MLJobRequest,
+    MLJobResult,
+    MLRepositoryResult,
+)
+from github2cv_ml.worker_service import JobProcessor
 from github2cv_ml.worker_store import IdempotencyConflict
 
 
@@ -18,7 +24,7 @@ class Exchange:
         self.published = []
 
     async def publish(self, outgoing, *, routing_key, mandatory, timeout):
-        assert mandatory and timeout == 20
+        assert mandatory and timeout == (2 if outgoing.type == "github.report.progress" else 20)
         self.published.append((outgoing, routing_key))
 
 
@@ -66,7 +72,7 @@ def test_worker_only_acks_after_publishing_a_valid_result(tmp_path):
     result = _failure(request)
     service = SimpleNamespace(
         db_path=tmp_path / "worker.sqlite",
-        process=lambda r: (calls.append(r), result)[1],
+        process=lambda r, *, on_progress: (calls.append(r), result)[1],
     )
     worker = RabbitMLWorker(RabbitSettings(url="amqp://dummy/"), service)
     exchange, invalid = Exchange(), Exchange()
@@ -88,6 +94,109 @@ def test_worker_only_acks_after_publishing_a_valid_result(tmp_path):
     assert outgoing.delivery_mode is not None
     assert MLJobResult.model_validate_json(outgoing.body) == result
     assert not invalid.published
+
+
+def test_worker_publishes_live_progress_and_structured_json_result(tmp_path):
+    processor = JobProcessor(
+        db_path=tmp_path / "worker.sqlite",
+        github_client=FakeGitHub(failing={"down"}),
+        model=FakeThreeStageModel(broken_cv=True),
+        model_id="fake",
+    )
+    processor.process(_worker_request("cached"))
+    request = _worker_request("cached", "api", "down")
+    worker = RabbitMLWorker(RabbitSettings(url="amqp://dummy/"), processor)
+    exchange = Exchange()
+    worker._exchange = exchange
+    payload = request.model_dump_json().encode()
+
+    incoming = Incoming(payload)
+    asyncio.run(worker.consume(incoming))
+    assert incoming.acked == 1 and incoming.nacked == 0
+    progress = []
+    for message, key in exchange.published[:-1]:
+        assert key == "github.report.progress"
+        event = MLJobProgress.model_validate_json(message.body)
+        assert (event.request_message_id, event.job_id, event.input_revision) == (
+            request.message_id, request.job_id, request.input_revision
+        )
+        assert message.message_id == str(event.message_id)
+        assert message.correlation_id == str(request.job_id)
+        assert message.content_type == "application/json"
+        assert event.message.isascii() and event.attempt == 1
+        assert event.total_repositories == 3
+        progress.append(event)
+    assert [event.sequence for event in progress] == list(range(1, len(progress) + 1))
+    assert len({event.message_id for event in progress}) == len(progress)
+    assert [(event.processed_repositories, event.repo_id, event.message) for event in progress
+            if event.stage == ProgressStage.REPOSITORY_PROCESSED] == [
+        (1, None, "Processed 1/3 repositories."),
+        (2, "101", "Processed 2/3 repositories."),
+        (3, "102", "Processed 3/3 repositories."),
+    ]
+    assert [event.stage for event in progress] == [
+        ProgressStage.CHECKING_CACHE,
+        ProgressStage.REPOSITORY_PROCESSED,
+        ProgressStage.COLLECTING_REPOSITORY,
+        ProgressStage.ANALYZING_REPOSITORY,
+        ProgressStage.REPOSITORY_PROCESSED,
+        ProgressStage.COLLECTING_REPOSITORY,
+        ProgressStage.REPOSITORY_PROCESSED,
+        ProgressStage.BUILDING_PROFILE,
+        ProgressStage.GENERATING_RESUME,
+    ]
+    outgoing, key = exchange.published[-1]
+    assert key == "github.report.completed"
+    assert outgoing.content_type == "application/json"
+    body = json.loads(outgoing.body)
+    assert isinstance(body["resume"]["sections"], list)
+    assert isinstance(body["repositories"][0]["analysis"], dict)
+    assert "report_text" not in body
+    assert "correction_events" not in body
+    assert MLJobResult.model_validate(body).status == PipelineStatus.PARTIAL
+    assert processor.process(request).correction_events
+
+    # A saved result is published again without replaying obsolete progress.
+    replay = Incoming(payload)
+    asyncio.run(worker.consume(replay))
+    assert replay.acked == 1 and replay.nacked == 0
+    assert len(exchange.published) == len(progress) + 2
+    replayed, key = exchange.published[-1]
+    assert key == "github.report.completed"
+    assert replayed.body == outgoing.body
+
+
+def test_worker_still_publishes_result_when_progress_route_fails(tmp_path):
+    class UnavailableProgress(Exchange):
+        attempts = 0
+
+        async def publish(self, outgoing, *, routing_key, mandatory, timeout):
+            if routing_key == "github.report.progress":
+                self.attempts += 1
+                raise RuntimeError("temporary progress publication error")
+            await super().publish(
+                outgoing, routing_key=routing_key, mandatory=mandatory, timeout=timeout
+            )
+
+    request = _worker_request("api")
+    worker = RabbitMLWorker(
+        RabbitSettings(url="amqp://dummy/"),
+        JobProcessor(
+            db_path=tmp_path / "worker.sqlite",
+            github_client=FakeGitHub(),
+            model=FakeThreeStageModel(),
+            model_id="fake",
+        ),
+    )
+    exchange = UnavailableProgress()
+    worker._exchange = exchange
+    incoming = Incoming(request.model_dump_json().encode())
+
+    asyncio.run(worker.consume(incoming))
+
+    assert incoming.acked == 1 and incoming.nacked == 0
+    assert exchange.attempts == 1
+    assert [key for _, key in exchange.published] == ["github.report.completed"]
 
 
 def test_worker_dead_letters_invalid_payload_without_copying_sensitive_content(tmp_path):
@@ -141,7 +250,7 @@ def test_envelope_roundtrip_produces_valid_json_and_known_routing():
 def test_idempotency_conflict_is_dead_lettered_without_processing_loop(tmp_path):
     request = _worker_request("api")
 
-    def conflict(_request):
+    def conflict(_request, *, on_progress):
         raise IdempotencyConflict("UUID already used for a different payload")
 
     worker = RabbitMLWorker(
@@ -176,10 +285,10 @@ def test_oversized_result_is_terminal_dlq_not_infinite_requeue(tmp_path):
         ) for i in range(20)
     ]
     oversized = _failure(request).model_copy(update={"repositories": repositories})
-    assert len(oversized.model_dump_json().encode()) > 1024
+    assert len(oversized.to_broker_body()) > 1024
     service = SimpleNamespace(
         db_path=tmp_path / "unused.sqlite3",
-        process=lambda _: oversized,  # Persisted ready result on every replay.
+        process=lambda _, *, on_progress: oversized,  # Persisted ready result on every replay.
     )
     worker = RabbitMLWorker(RabbitSettings(url="amqp://dummy/", message_limit=1024), service)
     worker._exchange, worker._dead_exchange = Exchange(), Exchange()

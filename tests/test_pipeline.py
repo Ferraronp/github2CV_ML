@@ -698,7 +698,7 @@ def test_worker_retries_internal_error_only_three_times(tmp_path):
     from github2cv_ml.worker_service import JobProcessor
 
     class BrokenProcessor(JobProcessor):
-        def _run(self, request, store):
+        def _run(self, request, store, *, on_progress):
             raise RuntimeError("Deliberate failure")
 
     processor = BrokenProcessor(

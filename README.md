@@ -597,6 +597,9 @@ python -m github2cv_ml.rabbitmq_worker \
 Запросы (`github.report.requested`) поступают в
 `resumehub.ml.requests`, ответы (`github.report.completed` или
 `github.report.failed`) отправляются в `resumehub.ml.results`.
+Промежуточные сообщения `github.report.progress` идут в
+`resumehub.ml.progress` и содержат этап, число обработанных репозиториев
+и сообщение на английском.
 Строгая версия **2** контракта содержит pinned commit SHA по каждому
 репозиторию, кандидата и опции анализа, а в результате — отдельные
 `RepoAnalysis` с `evidence_ids`, `CandidateProfile` и
@@ -609,11 +612,8 @@ python -m github2cv_ml.rabbitmq_worker \
 анализа; модель не повторяет их исследование для нового общего CV.
 Недоступность одного репозитория не приводит к потере остальных.
 
-**Важно:** существующий `CoreRequest/CoreResult v1` на бэкенде
-текстовый и **не совместим с v2**. Бэкенд должен обновить DTO и
-разбор результата, не изменяя RabbitMQ topology, уже реализованные
-PostgreSQL outbox, leases и логику авторизации. Не запускайте
-`demo-core` одновременно с настоящим worker.
+Финальный ответ v2 приходит как `application/json`. Compose-надстройка
+включает `REPORT_PROTOCOL_VERSION=2` для воркера бэкенда.
 
 Полная схема, пример JSON, инструкция по миграции бэка и Compose:
 [**docs/RESUMEHUB_ML_WORKER.md**](docs/RESUMEHUB_ML_WORKER.md).

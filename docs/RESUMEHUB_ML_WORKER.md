@@ -1,7 +1,6 @@
 # ResumeHub ↔ ML Core: рабочий протокол и запуск consumer
 
-Дата: 2026-11-23. **Реализация находится в stacked PR поверх #32 и #31.**
-Основа: актуальная ветка `dev` репозитория
+Основа интеграции — ветка `dev` репозитория
 [`gonnem2/PP-AUT-2026-API`](https://github.com/gonnem2/PP-AUT-2026-API/tree/dev):
 `src/common/broker.py`, `src/common/worker.py`,
 `src/projects/schemas.py`, `src/projects/service.py`.
@@ -26,19 +25,19 @@ User-declared `declared_role` — декларация кандидата, не 
 открытие сформированного черновика, ручное редактирование и экспорт PDF
 через backend. Browser напрямую к RabbitMQ/LLM не подключается.
 
-## Что НЕ меняется в RabbitMQ
-
-Остаётся транспорт из бэка, без новой очереди/Redis broker:
+## Топология RabbitMQ
 
 | Назначение | Значение |
 | --- | --- |
 | exchange | `resumehub.ml` (direct/durable) |
 | очередь заданий | `resumehub.ml.requests` (durable) |
 | очередь ответов | `resumehub.ml.results` (durable) |
+| очередь прогресса | `resumehub.ml.progress` (durable) |
 | некорректные сообщения | `resumehub.ml.invalid-results` |
 | routing request | `github.report.requested` |
 | routing success | `github.report.completed` |
 | routing failure | `github.report.failed` |
+| routing progress | `github.report.progress` |
 | свойства | persistent message, publisher confirm, `message_id`, `correlation_id=job_id` |
 | parallelism | QoS prefetch=1, один GPU-bound job на worker |
 
@@ -50,14 +49,13 @@ ML Worker подтверждает входящую доставку **толь�
 
 ## Обновление контракта: schema_version = 2
 
-**ВАЖНО: существующий backend `CoreRequest/CoreResult v1` НЕ совместим
-с v2.** Бэкендер согласился изменить свои DTO. Оставлять старую валидацию
-`StrictDTO(extra="forbid")` и подключать настоящий worker **нельзя**:
-она отправит результат в DLQ. Названия event types и маршруты сохраняются.
+Backend поддерживает v2 через `REPORT_PROTOCOL_VERSION=2` в
+`github-report-worker`. Compose-надстройка ML выставляет этот параметр.
+При отдельном запуске задайте его в окружении воркера бэкенда.
 
 Единственный источник истины по схеме:
 [`worker_contracts.py`](../src/github2cv_ml/worker_contracts.py),
-`MLJobRequest`, `MLJobResult`, `MLRepositoryResult`.
+`MLJobRequest`, `MLJobProgress`, `MLJobResult`, `MLRepositoryResult`.
 
 Пример request (строковые значения SHA/контекста — пример, не актуальный коммит):
 
@@ -94,7 +92,60 @@ ML Worker подтверждает входящую доставку **толь�
 }
 ```
 
-**Ответ:**
+### Промежуточный прогресс
+
+ML публикует JSON-события в `resumehub.ml.progress` по мере выполнения
+задания. Текст `message` на английском. Машинные поля передают этап,
+число обработанных репозиториев и общий размер задания.
+
+```json
+{
+  "schema_version": 2,
+  "type": "github.report.progress",
+  "message_id": "33333333-3333-4333-8333-333333333333",
+  "request_message_id": "22222222-2222-4222-8222-222222222222",
+  "job_id": "11111111-1111-4111-8111-111111111111",
+  "input_revision": 1,
+  "attempt": 1,
+  "sequence": 7,
+  "stage": "repository_processed",
+  "message": "Processed 2/3 repositories.",
+  "processed_repositories": 2,
+  "total_repositories": 3,
+  "repo_id": "123456789"
+}
+```
+
+| `stage` | Когда приходит |
+| --- | --- |
+| `checking_cache` | Перед проверкой кэша |
+| `collecting_repository` | Перед загрузкой метаданных и снимка репозитория с GitHub |
+| `analyzing_repository` | Перед анализом исходников |
+| `repository_processed` | После обработки репозитория или использования найденных записей из кэша |
+| `building_profile` | Перед сборкой профиля |
+| `generating_resume` | Перед генерацией резюме |
+
+`processed_repositories` учитывает результаты из кэша и репозитории,
+обработка которых завершилась ошибкой. У агрегированных событий
+`repo_id` равен `null`. Итог каждого репозитория приходит в финальном ответе.
+
+Для показа в API бэкенд читает очередь прогресса отдельным обработчиком.
+Сверяйте `job_id`, `request_message_id` и `input_revision` с активным
+заданием. Сохраняйте последнее состояние по паре `(attempt, sequence)`,
+пропускайте дубли и обновления после терминального результата. При новой
+попытке `attempt` растёт, а `sequence` начинается с 1.
+
+Прогресс хранится в очереди до пяти минут и публикуется по возможности.
+Сбой отправки прогресса допускает завершение задания. Источником финального
+статуса остаётся событие в `resumehub.ml.results`.
+
+### Финальный ответ
+
+AMQP `content_type` равен `application/json`. В теле передаются
+вложенные JSON-объекты `resume`, `profile` и `repositories[].analysis`.
+Подробности повторных попыток модели (`correction_events`) сохраняются
+в SQLite и локальных артефактах. JSON для строгого `CoreResultV2`
+передаёт итоговые предупреждения в `warnings`.
 
 - `schema_version: 2`, `type: github.report.completed | github.report.failed`;
 - `job_id`, `request_message_id`, `message_id` (детерминированный UUID
@@ -107,13 +158,12 @@ ML Worker подтверждает входящую доставку **толь�
 - `warnings`, `problems`, `error`. Для терминального failure
   `resume=null`, но результаты репозиториев могут сохраниться.
 
-**Изменение для Backend:** заменить текстовые `report_text/summary_ru`
-как единственное содержимое ответа на структурированные `profile/resume`
-и результаты каждого репозитория; отказаться от предположения, что
-`completed` означает успех **каждого** репозитория. При `status=partial`
-показывать предупреждение пользователю, но разрешать редактировать CV,
-если `resume` действительно есть. Проверки ID, SHA, context_hash и
-`input_revision` сохраняются.
+Для структурированного результата в API/хранилище бэкенду следует брать
+`resume`, `profile` и `repositories[].analysis` из `CoreResultV2`.
+Текущий бэкендовый адаптер `report_from_v2` формирует `report_text` из этих
+данных для старого интерфейса. При `status=partial` доступный CV можно
+показывать вместе с итогами отдельных репозиториев. Сверяйте ID, SHA,
+`context_hash` и `input_revision` с исходным запросом.
 
 **Важно:** backend должен преобразовывать `ResumeDocument` в свой
 `src/resume/schemas.py:Content` с сохранением `claim_ids` в отдельном
@@ -204,6 +254,7 @@ python -m github2cv_ml.rabbitmq_worker \
 
 Ожидаемые переменные окружения:
 `RABBITMQ_URL`, `ML_EXCHANGE`, `ML_REQUEST_QUEUE`, `ML_RESULT_QUEUE`,
+`ML_PROGRESS_QUEUE`, `ML_PROGRESS_KEY`,
 `ML_DEAD_LETTER_QUEUE`, `ML_MODEL_BASE_URL`, `ML_MODEL_ID`,
 `ML_STORE_PATH`, опциональный `GITHUB_TOKEN`.
 
@@ -213,9 +264,8 @@ Docker worker находится в `deploy/Dockerfile.worker`, пример н�
 `host.docker.internal` и явного `--allow-remote-model`;
 не открывайте этот endpoint в публичный интернет.
 
-Бэкендер **не должен одновременно запускать** `demo-core` и настоящий ML
-worker, иначе они будут конкурировать за одну request queue. Бэкенд
-должен мигрировать DTO на v2 и убрать demo consumer из реального контура.
+Для очереди запросов выберите один consumer, ML Worker в режиме v2 или
+`demo-core` для демонстрации.
 
 ## Observability — база под следующий этап
 
