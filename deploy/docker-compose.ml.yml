@@ -4,6 +4,9 @@
 # Set ML_BUILD_CONTEXT=../github2CV_ML for separately cloned sibling repositories.
 # Llama.cpp stays outside Docker on the host's port 8080.
 services:
+  github-report-worker:
+    environment:
+      REPORT_PROTOCOL_VERSION: "2"
   ml-core:
     build:
       context: ${ML_BUILD_CONTEXT:-../ml}
@@ -19,6 +22,8 @@ services:
       ML_EXCHANGE: resumehub.ml
       ML_REQUEST_QUEUE: resumehub.ml.requests
       ML_RESULT_QUEUE: resumehub.ml.results
+      ML_PROGRESS_QUEUE: resumehub.ml.progress
+      ML_PROGRESS_KEY: github.report.progress
       ML_DEAD_LETTER_QUEUE: resumehub.ml.invalid-results
       ML_MODEL_BASE_URL: http://host.docker.internal:8080/v1
       ML_MODEL_ID: qwen-3.5

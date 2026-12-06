@@ -17,7 +17,13 @@ from github2cv_ml.agent.runner import RepoAnalysis
 from github2cv_ml.domain.base import ContractModel
 from github2cv_ml.domain.profile import CandidateIdentity, CandidateProfile
 from github2cv_ml.domain.resume import ResumeDocument
-from github2cv_ml.pipeline import PipelineProblem, PipelineStatus, normalize_repository
+from github2cv_ml.pipeline import (
+    MAX_REPOSITORIES,
+    PipelineProblem,
+    PipelineStatus,
+    ProgressStage,
+    normalize_repository,
+)
 
 SHA_PATTERN = r"^[a-f0-9]{40}$"
 CONTEXT_PATTERN = r"^[a-f0-9]{64}$"
@@ -91,6 +97,28 @@ class MLRepositoryResult(ContractModel):
     cache_hit: bool = False
     analysis: RepoAnalysis | None = None
     problems: list[PipelineProblem] = Field(default_factory=list)
+
+
+class MLJobProgress(ContractModel):
+    schema_version: Literal[2] = 2
+    type: Literal["github.report.progress"] = "github.report.progress"
+    message_id: UUID
+    request_message_id: UUID
+    job_id: UUID
+    input_revision: int = Field(ge=0)
+    attempt: int = Field(ge=1)
+    sequence: int = Field(ge=1)
+    stage: ProgressStage
+    message: str = Field(min_length=1, max_length=300)
+    processed_repositories: int = Field(ge=0)
+    total_repositories: int = Field(ge=1, le=MAX_REPOSITORIES)
+    repo_id: str | None = Field(default=None, pattern=r"^[0-9]{1,20}$")
+
+    @model_validator(mode="after")
+    def valid_counts(self) -> "MLJobProgress":
+        if self.processed_repositories > self.total_repositories:
+            raise ValueError("Processed repositories exceed the requested total")
+        return self
 
 
 class MLJobResult(ContractModel):
